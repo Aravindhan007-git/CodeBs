@@ -58,7 +58,7 @@ class WalkConfig:
     max_file_size_bytes: int = DEFAULT_MAX_FILE_SIZE_BYTES
     binary_sniff_bytes: int = DEFAULT_BINARY_SNIFF_BYTES
     extra_excluded_dirs: frozenset[str] = field(default_factory=frozenset)
-    respect_gitignore: bool = False
+    respect_gitignore: bool = True
 
     def __post_init__(self) -> None:
         if self.max_file_size_bytes <= 0:

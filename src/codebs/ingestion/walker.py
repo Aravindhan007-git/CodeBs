@@ -3,7 +3,8 @@
 import os
 from pathlib import Path
 
-from codebs.ingestion import rules
+from codebs.ingestion import gitignore, rules
+from codebs.ingestion.gitignore import IgnoreScope
 from codebs.ingestion.models import (
     EntryKind,
     EntryStatus,
@@ -24,7 +25,8 @@ def walk_repository(root: Path, config: WalkConfig | None = None) -> WalkResult:
         raise NotADirectoryError(f"Repository root is not a directory: {root_path}")
 
     records: list[FileRecord] = []
-    _walk(_list_entries(root_path), root_path, settings, records)
+    scopes = _with_directory_rules((), str(root_path), "", settings)
+    _walk(_list_entries(root_path), root_path, settings, scopes, records)
     records.sort(key=lambda record: record.path)
     return WalkResult(records=tuple(records))
 
@@ -38,6 +40,7 @@ def _walk(
     entries: list[os.DirEntry[str]],
     root: Path,
     config: WalkConfig,
+    scopes: tuple[IgnoreScope, ...],
     records: list[FileRecord],
 ) -> None:
     for entry in entries:
@@ -46,9 +49,9 @@ def _walk(
             kind = EntryKind.DIRECTORY if _points_to_directory(entry) else EntryKind.FILE
             records.append(_skipped(relative, kind, SkipReason.SYMLINK))
         elif entry.is_dir(follow_symlinks=False):
-            _handle_directory(entry, relative, root, config, records)
+            _handle_directory(entry, relative, root, config, scopes, records)
         elif entry.is_file(follow_symlinks=False):
-            records.append(_classify_file(entry, relative, config))
+            records.append(_classify_file(entry, relative, config, scopes))
         else:
             records.append(_skipped(relative, EntryKind.FILE, SkipReason.UNREADABLE))
 
@@ -58,6 +61,7 @@ def _handle_directory(
     relative: str,
     root: Path,
     config: WalkConfig,
+    scopes: tuple[IgnoreScope, ...],
     records: list[FileRecord],
 ) -> None:
     is_virtualenv = os.path.isfile(os.path.join(entry.path, rules.VIRTUALENV_MARKER))
@@ -68,16 +72,22 @@ def _handle_directory(
             _skipped(relative, EntryKind.DIRECTORY, SkipReason.EXCLUDED_DIRECTORY)
         )
         return
+    if gitignore.is_ignored(scopes, relative, is_directory=True):
+        records.append(_skipped(relative, EntryKind.DIRECTORY, SkipReason.GITIGNORED))
+        return
     try:
         children = _list_entries(entry.path)
     except OSError:
         records.append(_skipped(relative, EntryKind.DIRECTORY, SkipReason.UNREADABLE))
         return
-    _walk(children, root, config, records)
-
+    child_scopes = _with_directory_rules(scopes, entry.path, relative, config)
+    _walk(children, root, config, child_scopes, records)
 
 def _classify_file(
-    entry: os.DirEntry[str], relative: str, config: WalkConfig
+    entry: os.DirEntry[str],
+    relative: str,
+    config: WalkConfig,
+    scopes: tuple[IgnoreScope, ...],
 ) -> FileRecord:
     name = entry.name
     # Checks that need no file access come first, so these files are never opened.
@@ -89,6 +99,8 @@ def _classify_file(
         return _skipped(relative, EntryKind.FILE, SkipReason.MINIFIED)
     if rules.is_binary_extension(name):
         return _skipped(relative, EntryKind.FILE, SkipReason.BINARY)
+    if gitignore.is_ignored(scopes, relative, is_directory=False):
+        return _skipped(relative, EntryKind.FILE, SkipReason.GITIGNORED)
     try:
         size = entry.stat().st_size
     except OSError:
@@ -130,3 +142,14 @@ def _skipped(
         skip_reason=reason,
         size_bytes=size_bytes,
     )
+
+def _with_directory_rules(
+    scopes: tuple[IgnoreScope, ...],
+    directory: str,
+    base: str,
+    config: WalkConfig,
+) -> tuple[IgnoreScope, ...]:
+    if not config.respect_gitignore:
+        return scopes
+    scope = gitignore.load_scope(directory, base)
+    return scopes if scope is None else (*scopes, scope)
