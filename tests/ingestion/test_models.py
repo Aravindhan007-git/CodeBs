@@ -51,7 +51,7 @@ def test_walk_config_defaults_match_design_note():
     assert config.max_file_size_bytes == 1_048_576
     assert config.binary_sniff_bytes == 8_192
     assert config.extra_excluded_dirs == frozenset()
-    assert config.respect_gitignore is False
+    assert config.respect_gitignore is True
 
 
 @pytest.mark.parametrize("field_name", ["max_file_size_bytes", "binary_sniff_bytes"])

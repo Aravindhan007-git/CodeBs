@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from codebs.ingestion.gitignore import MAX_GITIGNORE_BYTES
 from codebs.ingestion.models import (
     EntryKind,
     EntryStatus,
@@ -305,3 +306,91 @@ def test_unreadable_file_is_recorded_and_the_walk_continues(tmp_path, monkeypatc
     assert records["locked.py"].skip_reason is SkipReason.UNREADABLE
     assert records["locked.py"].size_bytes == 1
     assert records["ok.py"].status is EntryStatus.INCLUDED
+
+def test_gitignored_file_is_skipped(tmp_path):
+    make_file(tmp_path, ".gitignore", "*.log\n")
+    make_file(tmp_path, "app.log")
+    make_file(tmp_path, "app.py")
+
+    records = by_path(walk_repository(tmp_path))
+
+    assert records["app.log"].skip_reason is SkipReason.GITIGNORED
+    assert records["app.py"].status is EntryStatus.INCLUDED
+    assert records[".gitignore"].status is EntryStatus.INCLUDED
+
+
+def test_gitignored_directory_is_pruned(tmp_path):
+    make_file(tmp_path, ".gitignore", "generated/\n")
+    make_file(tmp_path, "generated/a.py")
+    make_file(tmp_path, "src/b.py")
+
+    records = by_path(walk_repository(tmp_path))
+
+    assert records["generated"].skip_reason is SkipReason.GITIGNORED
+    assert records["generated"].kind is EntryKind.DIRECTORY
+    assert "generated/a.py" not in records
+    assert records["src/b.py"].status is EntryStatus.INCLUDED
+
+
+def test_nested_gitignore_applies_only_below_its_folder(tmp_path):
+    make_file(tmp_path, "pkg/.gitignore", "*.tmp\n")
+    make_file(tmp_path, "pkg/a.tmp")
+    make_file(tmp_path, "pkg/deep/b.tmp")
+    make_file(tmp_path, "other/c.tmp")
+
+    records = by_path(walk_repository(tmp_path))
+
+    assert records["pkg/a.tmp"].skip_reason is SkipReason.GITIGNORED
+    assert records["pkg/deep/b.tmp"].skip_reason is SkipReason.GITIGNORED
+    assert records["other/c.tmp"].status is EntryStatus.INCLUDED
+
+
+def test_gitignore_is_not_applied_when_switched_off(tmp_path):
+    make_file(tmp_path, ".gitignore", "*.log\n")
+    make_file(tmp_path, "app.log")
+    config = WalkConfig(respect_gitignore=False)
+
+    record = by_path(walk_repository(tmp_path, config))["app.log"]
+
+    assert record.status is EntryStatus.INCLUDED
+
+
+def test_gitignore_negation_cannot_bring_back_skipped_files(tmp_path):
+    make_file(tmp_path, ".gitignore", "!.env\n!uv.lock\n!logo.png\n")
+    make_file(tmp_path, ".env", "SECRET=1")
+    make_file(tmp_path, "uv.lock")
+    make_bytes(tmp_path, "logo.png", b"x")
+
+    records = by_path(walk_repository(tmp_path))
+
+    assert records[".env"].skip_reason is SkipReason.SENSITIVE
+    assert records["uv.lock"].skip_reason is SkipReason.LOCKFILE
+    assert records["logo.png"].skip_reason is SkipReason.BINARY
+
+
+def test_oversized_gitignore_is_not_applied(tmp_path):
+    padding = "#" * MAX_GITIGNORE_BYTES
+    make_file(tmp_path, ".gitignore", "*.py\n" + padding)
+    make_file(tmp_path, "app.py")
+
+    record = by_path(walk_repository(tmp_path))["app.py"]
+
+    assert record.status is EntryStatus.INCLUDED
+
+
+def test_unreadable_gitignore_is_ignored_and_the_walk_continues(tmp_path, monkeypatch):
+    make_file(tmp_path, ".gitignore", "*.py\n")
+    make_file(tmp_path, "app.py")
+    real_open = open
+
+    def fake_open(target, *args, **kwargs):
+        if file_name(target) == ".gitignore":
+            raise PermissionError("denied")
+        return real_open(target, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", fake_open)
+
+    records = by_path(walk_repository(tmp_path))
+
+    assert records["app.py"].status is EntryStatus.INCLUDED
+    assert records[".gitignore"].skip_reason is SkipReason.UNREADABLE
