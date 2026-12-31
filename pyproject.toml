@@ -1,7 +1,7 @@
 [project]
 name = "codebs"
-version = "0.1.0"
-description = "Add your description here"
+version = "0.1.1"
+description = "An AI assistant that answers questions about a software repository, grounded in its actual code."
 readme = "README.md"
 authors = [
     { name = "Aravindhan007-git", email = "aravindhanguraj15143@gmail.com" }

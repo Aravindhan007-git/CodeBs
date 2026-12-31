@@ -1,2 +1,1 @@
-def hello() -> str:
-    return "Hello from codebs!"
+"""CodeBs: repository-grounded codebase AI assistant."""
