@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     app_name: str = "CodeBs"
     app_version: str = "0.1.1"
     environment: str = "development"
+    max_upload_bytes: int = 25 * 1024 * 1024
 
 
 @lru_cache
