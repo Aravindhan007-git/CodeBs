@@ -2,6 +2,9 @@ import io
 import stat
 import zipfile
 
+import httpx
+
+from codebs.api.routes.repos import get_http_client
 from codebs.config import Settings, get_settings
 
 
@@ -113,3 +116,87 @@ def test_upload_zip_bomb_returns_413(client):
     )
 
     assert response.status_code == 413
+
+
+def _mock_client(handler) -> httpx.Client:
+    return httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True)
+
+
+def test_github_import_returns_inventory(app, client):
+    payload = make_zip_bytes(
+        {
+            "owner-demo-abc123/src/main.py": b"print('hello')\n",
+            "owner-demo-abc123/.env": b"SECRET=1\n",
+        }
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url == httpx.URL("https://api.github.com/repos/owner/demo/zipball")
+        return httpx.Response(200, content=payload)
+
+    app.dependency_overrides[get_http_client] = lambda: _mock_client(handler)
+
+    response = client.post(
+        "/repos/github",
+        json={"url": "https://github.com/owner/demo"},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["source_name"] == "owner/demo"
+    assert body["unwrapped_root"] == "owner-demo-abc123"
+    assert body["included_count"] == 1
+    assert body["skipped_count"] == 1
+    assert body["languages"] == {"python": 1}
+    assert body["skip_reasons"] == {"sensitive": 1}
+
+
+def test_github_import_rejects_non_github_url_with_400(client):
+    response = client.post(
+        "/repos/github",
+        json={"url": "https://example.com/owner/repo"},
+    )
+
+    assert response.status_code == 400
+
+
+def test_github_import_returns_404_when_repo_missing(app, client):
+    app.dependency_overrides[get_http_client] = lambda: _mock_client(
+        lambda _: httpx.Response(404)
+    )
+
+    response = client.post(
+        "/repos/github",
+        json={"url": "https://github.com/owner/missing"},
+    )
+
+    assert response.status_code == 404
+
+
+def test_github_import_returns_413_when_archive_exceeds_limit(app, client):
+    app.dependency_overrides[get_settings] = lambda: Settings(max_upload_bytes=16)
+    payload = make_zip_bytes({"owner-demo-abc/a.py": b"x" * 100})
+    app.dependency_overrides[get_http_client] = lambda: _mock_client(
+        lambda _: httpx.Response(200, content=payload)
+    )
+
+    response = client.post(
+        "/repos/github",
+        json={"url": "https://github.com/owner/demo"},
+    )
+
+    assert response.status_code == 413
+
+
+def test_github_import_returns_502_on_upstream_error(app, client):
+    def fail(_: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("network down")
+
+    app.dependency_overrides[get_http_client] = lambda: _mock_client(fail)
+
+    response = client.post(
+        "/repos/github",
+        json={"url": "https://github.com/owner/demo"},
+    )
+
+    assert response.status_code == 502

@@ -1,7 +1,9 @@
+from collections.abc import Iterator
 from pathlib import Path
 from tempfile import TemporaryFile
 from typing import IO, Annotated
 
+import httpx
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from pydantic import BaseModel
 
@@ -10,6 +12,13 @@ from codebs.ingestion.archive import (
     ArchiveLimitError,
     InvalidArchiveError,
     UnsafeArchiveError,
+)
+from codebs.ingestion.github import (
+    GitHubDownloadLimitError,
+    GitHubRepoNotFoundError,
+    GitHubUpstreamError,
+    InvalidGitHubUrlError,
+    inspect_github_repo,
 )
 from codebs.ingestion.service import RepoInspection, inspect_zip_archive
 
@@ -34,6 +43,16 @@ class RepoUploadResponse(BaseModel):
     languages: dict[str, int]
     skip_reasons: dict[str, int]
     files: list[IncludedFileResponse]
+
+
+class GitHubRepoRequest(BaseModel):
+    url: str
+    ref: str | None = None
+
+
+def get_http_client() -> Iterator[httpx.Client]:
+    with httpx.Client(timeout=30.0, follow_redirects=True) as client:
+        yield client
 
 
 def _copy_bounded(src: IO[bytes], dst: IO[bytes], max_bytes: int) -> int:
@@ -102,3 +121,40 @@ def upload_repository(
             ) from exc
 
     return _to_response(source_name, inspection)
+
+
+@router.post("/github", response_model=RepoUploadResponse)
+def import_github_repository(
+    payload: GitHubRepoRequest,
+    settings: Settings = Depends(get_settings),
+    http_client: httpx.Client = Depends(get_http_client),
+) -> RepoUploadResponse:
+    try:
+        repo_ref, inspection = inspect_github_repo(
+            payload.url,
+            ref=payload.ref,
+            max_bytes=settings.max_upload_bytes,
+            client=http_client,
+        )
+    except (InvalidGitHubUrlError, InvalidArchiveError, UnsafeArchiveError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+    except GitHubRepoNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except (GitHubDownloadLimitError, ArchiveLimitError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail=str(exc),
+        ) from exc
+    except GitHubUpstreamError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from exc
+
+    return _to_response(repo_ref.full_name, inspection)
