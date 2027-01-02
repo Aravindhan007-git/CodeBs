@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>CodeBs — Repository AI Assistant</title>
+  <meta name="description" content="Upload a repository or link a GitHub repo, search its source code, and ask grounded questions.">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <div>
+        <h1>CodeBs</h1>
+        <p class="tagline">Repository-grounded code search &amp; AI Q&amp;A</p>
+      </div>
+      <div class="status-pill" aria-live="polite">
+        <span class="status-dot" id="status-dot" aria-hidden="true"></span>
+        <span id="status-text">Checking service…</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="card" aria-labelledby="load-heading">
+      <h2 id="load-heading">1. Load a repository</h2>
+      <div class="tablist" role="tablist" aria-label="Repository source">
+        <button
+          type="button"
+          role="tab"
+          id="tab-zip"
+          aria-selected="true"
+          tabindex="0"
+        >Upload ZIP</button>
+        <button
+          type="button"
+          role="tab"
+          id="tab-github"
+          aria-selected="false"
+          tabindex="-1"
+        >GitHub URL</button>
+      </div>
+
+      <div id="panel-zip" role="tabpanel" aria-labelledby="tab-zip">
+        <form id="zip-form" class="stack" novalidate>
+          <div class="field">
+            <label for="zip-file">Repository archive (.zip)</label>
+            <input id="zip-file" name="file" type="file" accept=".zip,application/zip" required>
+          </div>
+          <button type="submit" id="zip-submit">Upload &amp; Index</button>
+        </form>
+      </div>
+
+      <div id="panel-github" role="tabpanel" aria-labelledby="tab-github" hidden>
+        <form id="github-form" class="stack" novalidate>
+          <div class="field">
+            <label for="github-url">Public GitHub repository URL</label>
+            <input
+              id="github-url"
+              name="url"
+              type="url"
+              placeholder="https://github.com/owner/repo"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              required
+            >
+          </div>
+          <div class="field">
+            <label for="github-ref">Branch, tag, or commit (optional)</label>
+            <input
+              id="github-ref"
+              name="ref"
+              type="text"
+              placeholder="main"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+            >
+          </div>
+          <button type="submit" id="github-submit">Import &amp; Index</button>
+        </form>
+      </div>
+
+      <div id="load-feedback" class="feedback" role="status" aria-live="polite" hidden></div>
+    </section>
+
+    <section id="workspace" class="stack-lg" hidden aria-labelledby="repo-heading">
+      <section class="card" aria-labelledby="repo-heading">
+        <div class="section-head">
+          <div>
+            <h2 id="repo-heading">Repository summary</h2>
+            <p class="muted" id="repo-meta"></p>
+          </div>
+          <span class="badge" id="repo-id-badge"></span>
+        </div>
+
+        <div class="stats-grid" id="repo-stats"></div>
+        <div class="chip-row" id="repo-languages" aria-label="Detected languages"></div>
+
+        <details class="file-drawer">
+          <summary>Included files (<span id="files-count">0</span>)</summary>
+          <div class="field file-filter">
+            <label for="file-filter-input">Filter files by path</label>
+            <input
+              id="file-filter-input"
+              type="search"
+              placeholder="src/auth"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+            >
+          </div>
+          <ul class="file-list" id="file-list"></ul>
+        </details>
+      </section>
+
+      <div class="two-col">
+        <section class="card" aria-labelledby="search-heading">
+          <h2 id="search-heading">2. Search code</h2>
+          <search>
+            <form id="search-form" class="stack" novalidate>
+              <div class="field">
+                <label for="search-query">Keywords or symbol name</label>
+                <input
+                  id="search-query"
+                  name="query"
+                  type="search"
+                  placeholder="verify_token"
+                  autocorrect="off"
+                  autocapitalize="none"
+                  spellcheck="false"
+                  required
+                >
+              </div>
+              <button type="submit" id="search-submit">Search</button>
+            </form>
+          </search>
+          <div id="search-feedback" class="feedback" role="status" aria-live="polite" hidden></div>
+          <div id="search-results" class="results-list"></div>
+        </section>
+
+        <section class="card" aria-labelledby="ask-heading">
+          <h2 id="ask-heading">3. Ask AI</h2>
+          <form id="ask-form" class="stack" novalidate>
+            <div class="field">
+              <label for="ask-question">Question about this repository</label>
+              <textarea
+                id="ask-question"
+                name="question"
+                rows="3"
+                placeholder="Where is repository upload handled?"
+                required
+              ></textarea>
+            </div>
+            <button type="submit" id="ask-submit">Ask Question</button>
+          </form>
+          <div id="ask-feedback" class="feedback" role="status" aria-live="polite" hidden></div>
+          <div id="ask-result" class="stack" hidden>
+            <div class="answer-box" id="ask-answer"></div>
+            <div class="chip-row" id="ask-citations" aria-label="Citations"></div>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="roadmap-heading">
+      <h2 id="roadmap-heading">Project progress</h2>
+      <div class="two-col">
+        <div>
+          <strong>Done</strong>
+          <ul>
+            <li>FastAPI service, Docker image, CI/CD &amp; Render deploy</li>
+            <li>Safe ZIP &amp; GitHub repository ingestion with <code>.gitignore</code></li>
+            <li>Line-based code chunking &amp; BM25 code search</li>
+            <li>Grounded Q&amp;A endpoint &amp; interactive Phase 1 UI</li>
+          </ul>
+        </div>
+        <div>
+          <strong>Next (Phase 2+)</strong>
+          <ul>
+            <li>PostgreSQL persistence &amp; Alembic migrations</li>
+            <li>User signup, login &amp; saved repositories</li>
+            <li>Vector embeddings &amp; AST-aware code parsing</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="container site-footer">
+    <a href="/docs">API Docs</a>
+    <a href="/health">Health JSON</a>
+    <a href="https://github.com/Aravindhan007-git/CodeBs">GitHub</a>
+  </footer>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>
