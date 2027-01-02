@@ -4,7 +4,7 @@ import zipfile
 
 import httpx
 
-from codebs.api.routes.repos import get_http_client
+from codebs.api.routes.repos import get_http_client, get_llm_client
 from codebs.config import Settings, get_settings
 
 
@@ -35,10 +35,12 @@ def test_upload_valid_zip_returns_inventory(client):
     assert response.status_code == 200
     body = response.json()
     assert body["source_name"] == "demo-main.zip"
+    assert body["repo_id"]
     assert body["unwrapped_root"] == "demo-main"
     assert body["extracted_files"] == 5
     assert body["included_count"] == 3
     assert body["skipped_count"] == 2
+    assert body["chunk_count"] == 3
     assert body["languages"] == {"markdown": 1, "python": 1, "unknown": 1}
     assert body["skip_reasons"] == {"gitignored": 1, "sensitive": 1}
     assert [item["path"] for item in body["files"]] == [
@@ -200,3 +202,96 @@ def test_github_import_returns_502_on_upstream_error(app, client):
     )
 
     assert response.status_code == 502
+
+
+class _FakeLLM:
+    def __init__(self, reply: str = "Authentication is in src/auth.py:1-2.") -> None:
+        self.reply = reply
+        self.calls: list[tuple[str, str]] = []
+
+    def generate(self, *, system: str, user: str) -> str:
+        self.calls.append((system, user))
+        return self.reply
+
+
+def _upload_sample_repo(client) -> str:
+    payload = make_zip_bytes(
+        {
+            "repo-main/src/auth.py": b"def verify_token(token):\n    return token == 'ok'\n",
+            "repo-main/src/math.py": b"def add(a, b):\n    return a + b\n",
+        }
+    )
+    response = client.post(
+        "/repos/upload",
+        files={"file": ("repo.zip", payload, "application/zip")},
+    )
+    assert response.status_code == 200
+    return response.json()["repo_id"]
+
+
+def test_search_repository_returns_ranked_chunks(client):
+    repo_id = _upload_sample_repo(client)
+
+    response = client.post(
+        f"/repos/{repo_id}/search",
+        json={"query": "verify_token", "top_k": 3},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["repo_id"] == repo_id
+    assert len(body["results"]) == 1
+    assert body["results"][0]["path"] == "src/auth.py"
+    assert body["results"][0]["start_line"] == 1
+
+
+def test_search_unknown_repo_returns_404(client):
+    response = client.post(
+        "/repos/nonexistent/search",
+        json={"query": "auth"},
+    )
+
+    assert response.status_code == 404
+
+
+def test_ask_repository_returns_answer_and_citations(app, client):
+    repo_id = _upload_sample_repo(client)
+    fake_llm = _FakeLLM()
+    app.dependency_overrides[get_llm_client] = lambda: fake_llm
+
+    response = client.post(
+        f"/repos/{repo_id}/ask",
+        json={"question": "How is verify_token implemented?", "top_k": 3},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["repo_id"] == repo_id
+    assert body["answer"] == "Authentication is in src/auth.py:1-2."
+    assert len(body["citations"]) == 1
+    assert body["citations"][0]["path"] == "src/auth.py"
+    assert len(fake_llm.calls) == 1
+    assert "verify_token" in fake_llm.calls[0][1]
+
+
+def test_ask_repository_returns_503_when_llm_not_configured(app, client):
+    repo_id = _upload_sample_repo(client)
+    app.dependency_overrides[get_settings] = lambda: Settings(llm_api_key=None)
+
+    response = client.post(
+        f"/repos/{repo_id}/ask",
+        json={"question": "Where is auth?"},
+    )
+
+    assert response.status_code == 503
+
+
+def test_ask_unknown_repo_returns_404(app, client):
+    app.dependency_overrides[get_llm_client] = lambda: _FakeLLM()
+
+    response = client.post(
+        "/repos/nonexistent/ask",
+        json={"question": "Where is auth?"},
+    )
+
+    assert response.status_code == 404

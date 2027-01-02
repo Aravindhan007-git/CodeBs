@@ -10,6 +10,10 @@ class Settings(BaseSettings):
     app_version: str = "0.1.1"
     environment: str = "development"
     max_upload_bytes: int = 25 * 1024 * 1024
+    max_indexed_repos: int = 20
+    llm_api_key: str | None = None
+    llm_base_url: str = "https://api.openai.com/v1"
+    llm_model: str = "gpt-4o-mini"
 
 
 @lru_cache
